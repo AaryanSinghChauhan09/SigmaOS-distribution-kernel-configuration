@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-distribution-kernel-configuration — kernel .config audit.
 //!
 //! Parses /boot/config-* files (CONFIG_X=y/m/not set), diffs
