@@ -1,164 +1,124 @@
-//! SigmaOS-distribution-kernel-configuration — CLI over the persistent configuration store.
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! sigmaos-kconfig — kernel config audit CLI.
 //!
-//! Commands:
-//!   configuration add <id> <name> [kind] [detail]
-//!   configuration list
-//!   event add <id> <subject> [detail] [timestamp]
-//!   event list
-//!   stats
+//! Usage:
+//!   sigmaos-kconfig audit <config-file>
+//!   sigmaos-kconfig list <config-file>
+//!   sigmaos-kconfig diff <a> <b>
+//!   sigmaos-kconfig dir <dir>        # audit all config-* in dir
 //!
-//! Store location: `--store PATH`, `$SIGMAOS_DIST_KERNEL_CONF_STORE`, else
-//! `$XDG_STATE_HOME/sigmaos/distribution-kernel-configuration.db` (default `~/.local/state/...`).
+//! Env SIGMAOS_BOOT_DIR overrides /boot.
 
-use std::path::PathBuf;
+use distribution_kernel_configuration as lib;
 use std::process::ExitCode;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use distribution_kernel_configuration::{Configuration, DistributionKernelConfiguration, Event};
-
-fn fail(msg: impl std::fmt::Display) -> ExitCode {
-    eprintln!("distribution-kernel-configuration: {msg}");
-    ExitCode::FAILURE
-}
-
-fn usage() -> ! {
-    eprintln!(
-        "usage: distribution-kernel-configuration [--store PATH] <command>\n\
-         \n\
-         commands:\n\
-         \x20 configuration add <id> <name> [kind] [detail]\n\
-         \x20 configuration list\n\
-         \x20 event add <id> <subject> [detail] [timestamp]\n\
-         \x20 event list\n\
-         \x20 stats"
-    );
-    std::process::exit(2);
-}
-
-fn store_path(args: &[String]) -> Result<(PathBuf, Vec<String>), ExitCode> {
-    let mut path = std::env::var("SIGMAOS_DIST_KERNEL_CONF_STORE")
-        .map(PathBuf::from)
-        .ok()
-        .or_else(|| {
-            std::env::var("XDG_STATE_HOME")
-                .ok()
-                .map(|d| PathBuf::from(d).join("sigmaos/distribution-kernel-configuration.db"))
-        })
-        .or_else(|| {
-            std::env::var("HOME").ok().map(|h| {
-                PathBuf::from(h).join(".local/state/sigmaos/distribution-kernel-configuration.db")
-            })
-        })
-        .unwrap_or_else(|| PathBuf::from("distribution-kernel-configuration.db"));
-    let mut rest = Vec::new();
-    let mut it = args.iter();
-    while let Some(a) = it.next() {
-        if a == "--store" {
-            match it.next() {
-                Some(p) => path = PathBuf::from(p),
-                None => return Err(fail("--store requires a path")),
-            }
-        } else {
-            rest.push(a.clone());
-        }
-    }
-    Ok((path, rest))
-}
-
-fn now() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
 
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|a| a == "--help" || a == "-h") {
-        usage();
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() < 3 {
+        eprintln!("usage: sigmaos-kconfig <audit|list|diff|dir> ...");
+        return ExitCode::from(2);
     }
-    let (path, rest) = match store_path(&args) {
-        Ok(v) => v,
-        Err(code) => return code,
-    };
-    let mut store = match DistributionKernelConfiguration::load_from(&path) {
-        Ok(s) => s,
-        Err(e) => return fail(format!("cannot load {}: {e}", path.display())),
-    };
-    let (cmd, rest) = match rest.split_first() {
-        Some((c, sub)) => (c.as_str(), sub),
-        None => usage(),
-    };
-
-    let mut dirty = false;
-    match cmd {
-        "configuration" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, name) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(n)) => (i.clone(), n.clone()),
-                    _ => usage(),
-                };
-                let kind = rest.get(3).cloned().unwrap_or_else(|| "default".into());
-                let detail = rest.get(4).cloned().unwrap_or_default();
-                match store.add_configuration(Configuration {
-                    id,
-                    name,
-                    kind,
-                    detail,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+    match args[1].as_str() {
+        "audit" => match std::fs::read_to_string(&args[2]) {
+            Ok(t) => {
+                let c = lib::parse_config(&t, &args[2]);
+                let missing = lib::audit(&c);
+                println!(
+                    "{}: {} option(s), {} missing required",
+                    args[2],
+                    c.values.len(),
+                    missing.len()
+                );
+                for (k, why) in &missing {
+                    println!("  MISSING {k} — {why}");
+                }
+                if missing.is_empty() {
+                    ExitCode::SUCCESS
+                } else {
+                    ExitCode::FAILURE
                 }
             }
-            Some("list") => {
-                for m in store.configurations() {
-                    println!("{}\t{}\t{}\t{}", m.id, m.name, m.kind, m.detail);
-                }
+            Err(e) => {
+                eprintln!("{}: {e}", args[2]);
+                ExitCode::FAILURE
             }
-            _ => usage(),
         },
-        "event" => match rest.first().map(String::as_str) {
-            Some("add") => {
-                let (id, subject) = match (rest.get(1), rest.get(2)) {
-                    (Some(i), Some(s)) => (i.clone(), s.clone()),
-                    _ => usage(),
-                };
-                let detail = rest.get(3).cloned().unwrap_or_default();
-                let timestamp = match rest.get(4) {
-                    Some(t) => match t.parse::<u64>() {
-                        Ok(v) => v,
-                        Err(_) => return fail(format!("invalid timestamp: {t}")),
-                    },
-                    None => now(),
-                };
-                match store.add_event(Event {
-                    id,
-                    subject,
-                    detail,
-                    timestamp,
-                }) {
-                    Ok(()) => dirty = true,
-                    Err(e) => return fail(e),
+        "list" => match std::fs::read_to_string(&args[2]) {
+            Ok(t) => {
+                let c = lib::parse_config(&t, &args[2]);
+                for (k, v) in &c.values {
+                    let vs = match v {
+                        lib::ConfigValue::Yes => "y".into(),
+                        lib::ConfigValue::Module => "m".into(),
+                        lib::ConfigValue::No => "n".into(),
+                        lib::ConfigValue::String(s) => format!("\"{s}\""),
+                        lib::ConfigValue::Number(n) => n.to_string(),
+                    };
+                    println!("{k}={vs}");
                 }
+                println!("{} option(s)", c.values.len());
+                ExitCode::SUCCESS
             }
-            Some("list") => {
-                for e in store.events() {
-                    println!("{}\t{}\t{}\t{}", e.id, e.subject, e.timestamp, e.detail);
-                }
+            Err(e) => {
+                eprintln!("{}: {e}", args[2]);
+                ExitCode::FAILURE
             }
-            _ => usage(),
         },
-        "stats" => {
-            println!("configurations: {}", store.configuration_count());
-            println!("events: {}", store.event_count());
+        "diff" => {
+            if args.len() < 4 {
+                eprintln!("usage: sigmaos-kconfig diff <a> <b>");
+                return ExitCode::from(2);
+            }
+            let (Ok(ta), Ok(tb)) = (
+                std::fs::read_to_string(&args[2]),
+                std::fs::read_to_string(&args[3]),
+            ) else {
+                eprintln!("read failed");
+                return ExitCode::FAILURE;
+            };
+            let a = lib::parse_config(&ta, &args[2]);
+            let b = lib::parse_config(&tb, &args[3]);
+            let d = lib::diff(&a, &b);
+            println!("{} differing option(s)", d.len());
+            for (k, va, vb) in d.iter().take(50) {
+                println!("  {k}: {:?} → {:?}", va, vb);
+            }
+            ExitCode::SUCCESS
         }
-        _ => usage(),
-    }
-
-    if dirty {
-        if let Err(e) = store.save_to(&path) {
-            return fail(format!("cannot save {}: {e}", path.display()));
+        "dir" => {
+            let dir = std::path::PathBuf::from(args.get(2).cloned().unwrap_or_else(|| {
+                std::env::var("SIGMAOS_BOOT_DIR").unwrap_or_else(|_| "/boot".into())
+            }));
+            let files = lib::find_configs(&dir);
+            if files.is_empty() {
+                println!("no config files in {}", dir.display());
+                return ExitCode::SUCCESS;
+            }
+            for f in &files {
+                let name = f
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_string();
+                match std::fs::read_to_string(f) {
+                    Ok(t) => {
+                        let c = lib::parse_config(&t, &name);
+                        let missing = lib::audit(&c);
+                        println!(
+                            "{}: {} opts, {} missing",
+                            name,
+                            c.values.len(),
+                            missing.len()
+                        );
+                    }
+                    Err(e) => println!("{name}: {e}"),
+                }
+            }
+            ExitCode::SUCCESS
+        }
+        _ => {
+            eprintln!("usage: sigmaos-kconfig <audit|list|diff|dir> ...");
+            ExitCode::from(2)
         }
     }
-    ExitCode::SUCCESS
 }

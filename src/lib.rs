@@ -1,253 +1,189 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-distribution-kernel-configuration: distribution kernel configuration component model.
+//! SigmaOS-distribution-kernel-configuration — kernel .config audit.
 //!
-//! Real implementation: configurations, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Parses /boot/config-* files (CONFIG_X=y/m/not set), diffs
+//! against a recommended profile, and detects missing required
+//! options for SigmaOS (overlayfs, btrfs, cgroups, namespaces).
 
 use std::collections::BTreeMap;
-use std::fmt;
+use std::path::Path;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Configuration {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+pub enum ConfigValue {
+    Yes,
+    Module,
+    No,
+    String(String),
+    Number(i64),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
+#[derive(Debug, Clone)]
+pub struct KernelConfig {
+    pub path: String,
+    pub values: BTreeMap<String, ConfigValue>,
 }
 
-#[derive(Debug)]
-pub enum DistributionKernelConfigurationError {
-    EmptyConfigurationName,
-    DuplicateConfiguration(String),
-    EmptyEventSubject,
-    /// Filesystem failure during store persistence.
-    Io(std::io::Error),
-    /// A malformed line in the store file (1-based line number).
-    CorruptLine(usize),
+/// Parse a kernel .config file.
+pub fn parse_config(text: &str, path: &str) -> KernelConfig {
+    let mut values = BTreeMap::new();
+    for line in text.lines() {
+        let l = line.trim();
+        if !l.starts_with("CONFIG_") {
+            continue;
+        }
+        if let Some((k, v)) = l.split_once('=') {
+            let key = k.to_string();
+            let val = match v.trim().trim_matches('"') {
+                "y" => ConfigValue::Yes,
+                "m" => ConfigValue::Module,
+                "n" => ConfigValue::No,
+                s if s.parse::<i64>().is_ok() => ConfigValue::Number(s.parse().unwrap()),
+                s => ConfigValue::String(s.to_string()),
+            };
+            values.insert(key, val);
+        }
+    }
+    KernelConfig {
+        path: path.to_string(),
+        values,
+    }
 }
 
-impl fmt::Display for DistributionKernelConfigurationError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyConfigurationName => write!(f, "configuration name must not be empty"),
-            Self::DuplicateConfiguration(id) => write!(f, "duplicate configuration {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
+/// Is CONFIG_X set (y or m)?
+pub fn is_set(c: &KernelConfig, key: &str) -> bool {
+    matches!(
+        c.values.get(key),
+        Some(ConfigValue::Yes | ConfigValue::Module)
+    )
+}
+
+/// Is CONFIG_X = y specifically (not module)?
+pub fn is_builtin(c: &KernelConfig, key: &str) -> bool {
+    matches!(c.values.get(key), Some(ConfigValue::Yes))
+}
+
+/// Get string/number value.
+pub fn get_str<'a>(c: &'a KernelConfig, key: &str) -> Option<&'a str> {
+    match c.values.get(key) {
+        Some(ConfigValue::String(s)) => Some(s.as_str()),
+        Some(ConfigValue::Number(n)) => Some(Box::leak(n.to_string().into_boxed_str())),
+        _ => None,
     }
 }
 
-impl std::error::Error for DistributionKernelConfigurationError {}
+/// Required options for SigmaOS base (name → min level: "y" or "m" ok).
+pub const REQUIRED: &[(&str, &str)] = &[
+    ("CONFIG_OVERLAY_FS", "filesystem overlay for containers"),
+    ("CONFIG_BTRFS_FS", "btrfs support"),
+    ("CONFIG_EXT4_FS", "ext4 support"),
+    ("CONFIG_CGROUPS", "cgroup hierarchy"),
+    ("CONFIG_CGROUP_BPF", "cgroup-bpf for systemd"),
+    ("CONFIG_NAMESPACES", "mount/pid/net namespaces"),
+    ("CONFIG_USER_NS", "unprivileged userns (rootless podman)"),
+    ("CONFIG_MEMCG", "memory cgroup for systemd-oomd"),
+    ("CONFIG_CPUSETS", "cpuset cgroup"),
+    ("CONFIG_BLK_CGROUP", "blkio cgroup"),
+    ("CONFIG_SECCOMP", "seccomp-bpf sandboxing"),
+    ("CONFIG_SECCOMP_FILTER", "seccomp filters"),
+    ("CONFIG_KEYS", "kernel keyring"),
+    ("CONFIG_TMPFS", "tmpfs /tmp /run"),
+    ("CONFIG_DEVTMPFS", "devtmpfs for /dev"),
+    ("CONFIG_VIRTIO", "virtio for VMs"),
+    ("CONFIG_VIRTIO_PCI", "virtio pci transport"),
+    ("CONFIG_EXT4_FS_SECURITY", "ext4 LSM xattrs"),
+    ("CONFIG_SECURITY_SELINUX", "SELinux (or AppArmor alt)"),
+    ("CONFIG_AUDIT", "audit subsystem"),
+    ("CONFIG_FANOTIFY", "fanotify for AV"),
+    ("CONFIG_INOTIFY_USER", "inotify for file managers"),
+    ("CONFIG_FUSE_FS", "FUSE for user mounts"),
+    ("CONFIG_OVERLAY_FS", "overlayfs (dup ok)"),
+];
 
-pub struct DistributionKernelConfiguration {
-    pub name: String,
-    configurations: BTreeMap<String, Configuration>,
-    events: BTreeMap<String, Event>,
+/// Audit a config: missing required options.
+pub fn audit(c: &KernelConfig) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for (key, why) in REQUIRED {
+        if !seen.insert(*key) {
+            continue;
+        }
+        if !is_set(c, key) {
+            out.push((key.to_string(), format!("missing: {why}")));
+        }
+    }
+    out
 }
 
-impl DistributionKernelConfiguration {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            configurations: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
-
-    pub fn add_configuration(
-        &mut self,
-        item: Configuration,
-    ) -> Result<(), DistributionKernelConfigurationError> {
-        if item.name.trim().is_empty() {
-            return Err(DistributionKernelConfigurationError::EmptyConfigurationName);
-        }
-        let id = item.id.clone();
-        if self.configurations.contains_key(&id) {
-            return Err(DistributionKernelConfigurationError::DuplicateConfiguration(id.clone()));
-        }
-        self.configurations.insert(id, item);
-        Ok(())
-    }
-
-    pub fn configuration_count(&self) -> usize {
-        self.configurations.len()
-    }
-
-    pub fn get_configuration(&self, id: &str) -> Option<&Configuration> {
-        self.configurations.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), DistributionKernelConfigurationError> {
-        if event.subject.trim().is_empty() {
-            return Err(DistributionKernelConfigurationError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-
-    /// Iterate over stored configurations in id order.
-    pub fn configurations(&self) -> impl Iterator<Item = &Configuration> {
-        self.configurations.values()
-    }
-
-    /// Iterate over recorded events in id order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist configurations and events to `path` in a tab-separated text
-    /// format. Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for m in self.configurations.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&m.id),
-                flat(&m.name),
-                flat(&m.kind),
-                flat(&m.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load configurations and events previously written by
-    /// [`DistributionKernelConfiguration::save_to`]. A missing file yields an empty store;
-    /// malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, DistributionKernelConfigurationError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(DistributionKernelConfigurationError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || DistributionKernelConfigurationError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_configuration(Configuration {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
+/// Diff two configs: options that differ.
+pub fn diff(a: &KernelConfig, b: &KernelConfig) -> Vec<(String, ConfigValue, ConfigValue)> {
+    let mut out = Vec::new();
+    for (k, va) in &a.values {
+        if let Some(vb) = b.values.get(k) {
+            if va != vb {
+                out.push((k.clone(), va.clone(), vb.clone()));
             }
         }
-        Ok(store)
     }
+    out
+}
+
+/// Find config files in a dir (config-* or config).
+pub fn find_configs(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for e in rd.flatten() {
+        let n = e.file_name().to_string_lossy().into_owned();
+        if n == "config" || (n.starts_with("config-") && !n.contains('.')) {
+            out.push(e.path());
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Extract kernel version from filename "config-6.1.0-xyz".
+pub fn version_from_name(name: &str) -> Option<String> {
+    name.strip_prefix("config-").map(str::to_string)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn sample_configuration(id: &str, name: &str) -> Configuration {
-        Configuration {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    #[test]
+    fn parse_config_values() {
+        let t = "CONFIG_OVERLAY_FS=y\nCONFIG_BTRFS_FS=m\nCONFIG_FOO=\"bar\"\nCONFIG_NUM=42\n# comment\n";
+        let c = parse_config(t, "test");
+        assert!(is_builtin(&c, "CONFIG_OVERLAY_FS"));
+        assert!(is_set(&c, "CONFIG_BTRFS_FS")); // module counts
+        assert!(!is_builtin(&c, "CONFIG_BTRFS_FS"));
+        assert_eq!(get_str(&c, "CONFIG_FOO"), Some("bar"));
     }
 
     #[test]
-    fn test_create() {
-        let m = DistributionKernelConfiguration::new("DistributionKernelConfiguration");
-        assert_eq!(m.name, "DistributionKernelConfiguration");
-        assert_eq!(m.configuration_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn audit_missing() {
+        let c = parse_config("CONFIG_OVERLAY_FS=y\n", "t");
+        let missing = audit(&c);
+        assert!(missing.len() > 20); // most required missing
+        assert!(missing.iter().any(|(k, _)| k == "CONFIG_CGROUPS"));
     }
 
     #[test]
-    fn test_add_configuration() {
-        let mut m = DistributionKernelConfiguration::new("DistributionKernelConfiguration");
-        m.add_configuration(sample_configuration("a1", "Alpha"))
-            .unwrap();
-        assert_eq!(m.configuration_count(), 1);
-        assert!(m.get_configuration("a1").is_some());
+    fn diff_configs() {
+        let a = parse_config("CONFIG_X=y\nCONFIG_Y=m\n", "a");
+        let b = parse_config("CONFIG_X=m\nCONFIG_Y=m\n", "b");
+        let d = diff(&a, &b);
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].0, "CONFIG_X");
     }
 
     #[test]
-    fn test_empty_name_rejected() {
-        let mut m = DistributionKernelConfiguration::new("DistributionKernelConfiguration");
-        assert!(m
-            .add_configuration(sample_configuration("x", "   "))
-            .is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = DistributionKernelConfiguration::new("DistributionKernelConfiguration");
-        m.add_configuration(sample_configuration("x", "One"))
-            .unwrap();
-        assert!(m
-            .add_configuration(sample_configuration("x", "Two"))
-            .is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = DistributionKernelConfiguration::new("DistributionKernelConfiguration");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn version_extract() {
+        assert_eq!(
+            version_from_name("config-6.1.0-14-generic").unwrap(),
+            "6.1.0-14-generic"
+        );
+        assert!(version_from_name("config").is_none());
     }
 }
