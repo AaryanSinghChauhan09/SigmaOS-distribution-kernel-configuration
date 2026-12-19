@@ -1,6 +1,6 @@
 ---
 name: sigmaos-distribution-kernel-configuration-maintenance
-description: Maintain SigmaOS-distribution-kernel-configuration (system): Distribution Kernel Configuration
+description: "Maintain SigmaOS-distribution-kernel-configuration (system): Distribution Kernel Configuration"
 ---
 
 # SigmaOS-distribution-kernel-configuration Maintenance & Parity Skill
