@@ -7,7 +7,7 @@ description = "Distribution Kernel Configuration"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["sigmaos-distribution-kernel-configuration"]
 depends_on = []
 
 [maturity]
