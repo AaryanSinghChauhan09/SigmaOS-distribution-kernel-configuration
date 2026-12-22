@@ -3,7 +3,7 @@ name = "SigmaOS-distribution-kernel-configuration"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "Distribution Kernel Configuration"
+description = "Kernel .config audit."
 
 [lib]
 name = "distribution_kernel_configuration"
