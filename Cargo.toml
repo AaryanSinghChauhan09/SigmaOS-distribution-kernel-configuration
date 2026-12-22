@@ -3,7 +3,7 @@ name = "SigmaOS-distribution-kernel-configuration"
 version = "0.1.0"
 edition = "2021"
 license = "GPL-3.0-or-later"
-description = "SigmaOS distribution-kernel-configuration component - distribution"
+description = "Distribution Kernel Configuration"
 
 [lib]
 name = "distribution_kernel_configuration"
