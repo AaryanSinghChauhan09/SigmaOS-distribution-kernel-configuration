@@ -1,6 +1,6 @@
 # SigmaOS-distribution-kernel-configuration Component Wiki
 
-Distribution Kernel Configuration
+Kernel .config audit.
 
 ## Component contract
 

@@ -4,7 +4,7 @@
 
 ## 1. Current Working Status
 
-- **Description:** Distribution Kernel Configuration
+- **Description:** Kernel .config audit.
 - **Working State:** **Implemented & Tested**
 - **Component Metadata:** Name `SigmaOS-distribution-kernel-configuration` · Version `0.1.0` · Kind `distribution` · Category `Distribution`
 - **Declared Maturity:** `Implemented` | **Active Registry (`COMPONENTS-ACTIVE.toml`):** No

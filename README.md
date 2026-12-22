@@ -1,6 +1,6 @@
 # SigmaOS-distribution-kernel-configuration
 
-- **Description:** Distribution Kernel Configuration
+- **Description:** Kernel .config audit.
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~315 non-empty LOC
 - **Tests:** `tests/` present
