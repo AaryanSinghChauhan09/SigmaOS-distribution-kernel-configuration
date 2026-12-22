@@ -4,7 +4,7 @@ Distribution Kernel Configuration
 
 ## Component contract
 
-- **Provides:** component
+- **Provides:** `sigmaos-distribution-kernel-configuration`
 - **Maturity:** Implemented
 - **Language:** rust
 
